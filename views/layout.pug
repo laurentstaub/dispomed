@@ -16,7 +16,9 @@ html(lang="fr")
     link(rel="stylesheet", href="/stylesheets/statuts.css")
     link(rel="stylesheet", href="/stylesheets/common.css")
     block stylesheets
-    script(src='https://d3js.org/d3.v7.min.js')
+    //- defer : D3 ne bloque plus l'analyse de la page ; il s'exécute avant les
+    //- modules (block scripts), qui sont différés eux aussi et placés après.
+    script(src='https://d3js.org/d3.v7.min.js' defer)
 
     block head
   body

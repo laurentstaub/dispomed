@@ -19,9 +19,12 @@ fetch('/api/ansm-info/all')
   })
   .catch(() => { /* tooltip sans volet ANSM */ });
 
-// CIS avec incident EMA EN COURS : drapeau 🇪🇺 sur les lignes concernées.
+// CIS avec incident EMA EN COURS : pastille EU sur les lignes concernées.
+// La pastille est posée au dessin de la liste : le premier dessin attend cette
+// promesse (lancée en parallèle des incidents), sinon elle manque dès que les
+// incidents arrivent les premiers.
 let emaActiveCis = new Set();
-fetch('/api/ema-active-cis')
+const emaActiveCisReady = fetch('/api/ema-active-cis')
   .then(r => (r.ok ? r.json() : []))
   .then(codes => { emaActiveCis = new Set(codes.map(String)); })
   .catch(() => { /* pas de drapeau si indispo */ });
@@ -608,7 +611,7 @@ periodRadios.forEach(radio => {
 document.getElementById('period-12').checked = true;
 
 async function initializeData() {
-  rawData = await fetchTableChartData();
+  [rawData] = await Promise.all([fetchTableChartData(), emaActiveCisReady]);
   monthlyData = dataManager.processDataMonthlyChart(rawData);
 
   // Ligne unique de métadonnées : source et date. On décrit la SOURCE, pas un
@@ -1076,7 +1079,6 @@ function drawTableChart(rawData) {
   }
 
   const products = dataManager.getProducts();
-  const accentedProducts = dataManager.getAccentedProducts();
   const dateReport = dataManager.getDateReport();
   const startDate = dataManager.getStartDate();
   const endDate = dataManager.getEndDate();
@@ -1085,13 +1087,17 @@ function drawTableChart(rawData) {
 
   // Identify recently changed products (last 7 days)
   const recentChangesMap = identifyRecentStatusChanges(rawData, 7);
-  const recentlyChangedProducts = Array.from(recentChangesMap.keys());
+  const recentlyChangedProducts = new Set(recentChangesMap.keys());
 
   // Sort products: recently changed first, then the rest
   const sortedProducts = [
     ...recentlyChangedProducts,
-    ...products.filter(p => !recentlyChangedProducts.includes(p))
+    ...products.filter(p => !recentlyChangedProducts.has(p))
   ];
+
+  // Incidents regroupés par produit en une passe (ordre de la requête conservé),
+  // plutôt qu'un filtre de toute la liste pour chaque ligne.
+  const incidentsByProduct = d3.group(rawData, d => d.product);
 
   // Tooltip (reuse or create)
   let tooltip = d3.select('body').select('#tooltip');
@@ -1116,15 +1122,19 @@ function drawTableChart(rawData) {
         Math.min(900, containerWidth) - reservedWidth
     );
 
+  // Même échelle de temps pour toutes les lignes.
+  const xScale = d3.scaleTime().domain([startDate, endDate]).range([0, svgWidth]);
 
   // Add section title row before the first recently changed product
   let addedSectionTitle = false;
   let recentBlock = null;
   let addedOtherTitle = false;
 
-  sortedProducts.forEach((product, i) => {
+  sortedProducts.forEach((product) => {
+    const isRecentlyChanged = recentlyChangedProducts.has(product);
+
     // Insert section title row before the first recently changed product
-    if (!addedSectionTitle && recentlyChangedProducts.includes(product)) {
+    if (!addedSectionTitle && isRecentlyChanged) {
       dash.append('div')
         .attr('class', 'recent-changes-title-row')
         .text('Changements de statut ces 7 derniers jours');
@@ -1133,19 +1143,16 @@ function drawTableChart(rawData) {
     }
 
     // Add title for other products
-    if (!recentlyChangedProducts.includes(product) && !addedOtherTitle) {
+    if (!isRecentlyChanged && !addedOtherTitle) {
       dash.append('div')
         .attr('class', 'other-changes-title-row')
         .text('Autres situations de disponibilité');
       addedOtherTitle = true;
     }
 
-    const productIncidents = rawData.filter(d => d.product === product);
+    const productIncidents = incidentsByProduct.get(product) || [];
     const mainIncident = productIncidents[0] || {};
     const status = getProductStatus(mainIncident, dateReport);
-
-    // Add background for recently changed products
-    const isRecentlyChanged = recentlyChangedProducts.includes(product);
 
     // Row container: use recentBlock for recently changed, dash for others
     const parent = isRecentlyChanged && recentBlock ? recentBlock : dash;
@@ -1170,8 +1177,10 @@ function drawTableChart(rawData) {
       .style('flex-shrink', '0')
       .html(icone(status.icon, { style: `color:${status.color}; font-size: 14px;` }));
 
-    // Product label - improved truncation
-    const label = accentedProducts[i];
+    // Product label - improved truncation. Le nom vient de l'incident lui-même :
+    // l'indice dans la liste triée ne correspond pas à celui des noms accentués
+    // dès que l'ordre « changements récents » diffère de celui de la requête.
+    const label = mainIncident.accented_product || product;
     let shortLabel = label;
     const commaCount = (label.match(/,/g) || []).length;
     if (commaCount === 1) {
@@ -1214,7 +1223,7 @@ function drawTableChart(rawData) {
         let tooltipContent = `
           <div class="tt-head">
             ${fil ? `<div class="tt-breadcrumb">${fil}</div>` : ''}
-            <div class="tt-title">${esc(accentedProducts[i])}</div>
+            <div class="tt-title">${esc(label)}</div>
           </div>`;
 
         // Bandeau de statut : mêmes teintes que .productpg-status-row
@@ -1302,8 +1311,6 @@ function drawTableChart(rawData) {
     const svg = barContainer.append('svg')
       .attr('width', svgWidth)
       .attr('height', rowHeight);
-
-    const xScale = d3.scaleTime().domain([startDate, endDate]).range([0, svgWidth]);
 
     // Timeline background
     svg.append('line')

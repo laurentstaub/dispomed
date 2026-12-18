@@ -1,5 +1,4 @@
 import { dataManager } from "./01_store_data.js";
-let API_BASE_URL = "http://localhost:3000";
 
 // Parses dates from the sql query
 function processDates(data) {
@@ -34,23 +33,14 @@ function createTimeParse(format) {
   };
 }
 
-async function fetchConfig() {
-  try {
-    const response = await fetch("/api/config");
-    const config = await response.json();
-    API_BASE_URL = config.API_BASE_URL;
-  } catch (error) {
-    console.error("Failed to fetch config:", error);
-  }
-}
-
 export async function fetchTableChartData(
     monthsToShow = 12,
     searchTerm = "",
     atcClass = "",
     molecule = "",
 ) {
-    await fetchConfig();
+    // URL relatives : l'API est servie par la même origine que la page, inutile
+    // de demander son adresse à /api/config avant chaque appel.
     const queryString = new URLSearchParams({
         monthsToShow: monthsToShow,
         product: searchTerm,
@@ -60,7 +50,7 @@ export async function fetchTableChartData(
         ...(dataManager.getEssentialsOnly() ? { essentialsOnly: 'true' } : {})
     }).toString();
 
-    const url = `${API_BASE_URL}/api/incidents${queryString ? "?" + queryString : ""}`;
+    const url = `/api/incidents?${queryString}`;
 
     return fetch(url)
         .then((response) => response.json())
@@ -128,8 +118,7 @@ function getDateRange(lastReportDate, monthsToShow) {
 }
 
 export async function fetchSubstitutions(code_cis) {
-  await fetchConfig();
-  const url = `${API_BASE_URL}/api/substitutions/${code_cis}`;
+  const url = `/api/substitutions/${code_cis}`;
 
   try {
     const response = await fetch(url);
@@ -144,13 +133,12 @@ export async function fetchSubstitutions(code_cis) {
 }
 
 export async function fetchSearchSuggestions(searchTerm, monthsToShow = 12) {
-  await fetchConfig();
   const queryString = new URLSearchParams({
     searchTerm: searchTerm,
     monthsToShow: monthsToShow
   }).toString();
-  
-  const url = `${API_BASE_URL}/api/search?${queryString}`;
+
+  const url = `/api/search?${queryString}`;
 
   try {
     const response = await fetch(url);

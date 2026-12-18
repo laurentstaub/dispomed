@@ -38,7 +38,6 @@ The application will display helpful error messages if the database is not set u
 - **public/stylesheets/**: Organized CSS structure
   - `common.css`: Shared styles (reset, variables, layout, filters, tooltips, responsive design)
   - `product.css`: Product page specific styles (CIS components, EMA incidents, timeline, donut charts)
-  - `styles.css`: Legacy file (kept for reference, not used in templates)
 
 ### Key Data Flow
 1. Server fetches pharmaceutical incident data from PostgreSQL

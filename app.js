@@ -17,17 +17,16 @@
  * @requires cors
  * @requires ./library/config.js
  * @requires ./database/connect_db
- * @requires ./public/js/fetch_first_atcdata
  */
 
 // noinspection JSUnusedLocalSymbols
 
 import express from "express";
 import cors from "cors";
+import compression from "compression";
 import "./library/config.js";
 import { dbQuery, loadSqlFile } from "./database/connect_db.js";
 import { classer, CATEGORIES } from "./library/substitution_rules.js";
-import ATCDataManager from "./public/js/fetch_first_atcdata.js";
 
 /**
  * Express application instance
@@ -49,9 +48,11 @@ app.set("view engine", "pug");
 
 /**
  * Set up middleware
+ * - Compress responses (the incident list is ~400 KB of JSON, ~50 KB gzipped)
  * - Serve static files from the 'public' directory
  * - Enable CORS (Cross-Origin Resource Sharing)
  */
+app.use(compression());
 app.use(express.static("public"));
 app.use(cors());
 
@@ -67,26 +68,86 @@ const asyncHandler = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 
 /**
+ * Durée de vie des réponses gardées en mémoire. Les données changent une fois
+ * par jour (import des incidents) : cinq minutes de retard au plus après un
+ * import, contre une requête SQL épargnée à presque chaque visite.
+ */
+const CACHE_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * Garde en mémoire la réponse JSON d'une route GET, par URL complète.
+ *
+ * Seules les réponses 200 sont gardées. Le nombre d'entrées est plafonné (la
+ * plus ancienne sort) pour que les combinaisons de filtres ne fassent pas
+ * grossir la mémoire. Le navigateur reçoit la même durée en Cache-Control.
+ *
+ * @param {number} [max=30] - nombre maximal d'URL gardées pour cette route
+ * @returns {import('express').RequestHandler}
+ */
+function cacheJson(max = 30) {
+  const store = new Map();
+  return (req, res, next) => {
+    const key = req.originalUrl;
+    const hit = store.get(key);
+    res.set("Cache-Control", `public, max-age=${CACHE_TTL_MS / 1000}`);
+    if (hit && hit.expires > Date.now()) {
+      return res.type("json").send(hit.body);
+    }
+    const json = res.json.bind(res);
+    res.json = (data) => {
+      if (res.statusCode !== 200) {
+        res.set("Cache-Control", "no-store");
+        return json(data);
+      }
+      const body = JSON.stringify(data);
+      store.delete(key);
+      store.set(key, { body, expires: Date.now() + CACHE_TTL_MS });
+      if (store.size > max) store.delete(store.keys().next().value);
+      return res.type("json").send(body);
+    };
+    next();
+  };
+}
+
+/**
  * Route handler for the home page
  *
- * Fetches ATC data for the last 12 months and renders the chart view
- * with ATC classes and molecules data.
+ * Reads the ATC classes and molecules with an incident in the last 12 months
+ * (the default report length) and renders the chart view with both lists.
  *
  * @param {import('express').Request} req - Express request object
  * @param {import('express').Response} res - Express response object
  * @returns {Promise<void>} - Renders the chart view
  */
 app.get("/", asyncHandler(async (req, res) => {
-  await ATCDataManager.fetchAndInitialize(12); // 12 for 12 months as default report time length
-  const atcClasses = ATCDataManager.getATCClasses();
-  const molecules = ATCDataManager.getMolecules();
+  const { rows } = await dbQuery(loadSqlFile('sql/atc_classes/get_atc_classes.sql'), 12);
+
+  const classes = new Map();
+  const molecules = new Map();
+  for (const row of rows) {
+    classes.set(row.atc_code, row.atc_description);
+    if (row.molecule_id && row.molecule_name) molecules.set(row.molecule_id, row.molecule_name);
+  }
 
   res.render("chart", {
-    ATCClasses: atcClasses,
-    molecules: molecules,
+    ATCClasses: [...classes]
+      .map(([code, description]) => ({ code, description }))
+      .sort((a, b) => a.code.localeCompare(b.code)),
+    molecules: [...molecules]
+      .map(([code, name]) => ({ code, name }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
     selectedAtcClass: "",
   });
 }));
+
+/**
+ * Cache de la liste des incidents, hors recherche libre : les combinaisons de
+ * filtres (période, classe, molécule, cases) sont en nombre borné, les termes
+ * de recherche ne le sont pas.
+ */
+const cacheListe = cacheJson();
+const cacheSansRecherche = (req, res, next) =>
+  (req.query.product ? next() : cacheListe(req, res, next));
 
 /**
  * Route handler for the product detail page
@@ -176,7 +237,7 @@ async function attachCisNames(incidents) {
  * @param {string} [req.query.essentialsOnly] - If 'true', keeps only DGS essential medicines
  * @returns {Promise<void>} - Sends a JSON response with incident data
  */
-app.get("/api/incidents", asyncHandler(async (req, res) => {
+app.get("/api/incidents", cacheSansRecherche, asyncHandler(async (req, res) => {
   const { monthsToShow, product, atcClass, molecule } = req.query;
 
   let query = loadSqlFile('sql/incidents/get_incidents.sql');
@@ -442,7 +503,7 @@ app.get('/api/substitution-options/:productId', asyncHandler(async (req, res) =>
  *
  * @returns {Promise<void>} - JSON : [{ product_id, total, dispo }]
  */
-app.get('/api/substitutes-counts', asyncHandler(async (req, res) => {
+app.get('/api/substitutes-counts', cacheJson(), asyncHandler(async (req, res) => {
   const query = loadSqlFile('sql/substitutions/get_substitute_counts.sql');
   const result = await dbQuery(query);
   res.json(result.rows);
@@ -455,43 +516,12 @@ app.get('/api/substitutes-counts', asyncHandler(async (req, res) => {
  * time period.
  * @returns {Promise<void>} - Sends a JSON response with ATC classes data
  */
-app.get("/api/incidents/ATCClasses", asyncHandler(async (req, res) => {
+app.get("/api/incidents/ATCClasses", cacheJson(), asyncHandler(async (req, res) => {
   const { monthsToShow } = req.query;
 
   const query = loadSqlFile('sql/atc_classes/get_atc_classes.sql');
   const result = await dbQuery(query, monthsToShow);
   res.json(result.rows);
-}));
-
-/**
- * API endpoint for fetching product details by product name
- *
- * Retrieves detailed information about a product, including all associated
- * incidents. The product is identified by its name.
- */
-app.get('/api/product/:productName', asyncHandler(async (req, res) => {
-  const { productName } = req.params;
-
-  // 1. Find the product by name
-  const productResult = await dbQuery(
-    loadSqlFile('sql/products/get_product_by_name.sql'),
-    ...[productName.toLowerCase()]
-  );
-  if (productResult.rows.length === 0) {
-    return res.status(404).json({ error: 'Product not found' });
-  }
-  const product = productResult.rows[0];
-
-  // 2. Get all incidents for this product (by product_id)
-  const incidentsResult = await dbQuery(
-    loadSqlFile('sql/incidents/get_incidents_by_product.sql'),
-    ...[product.id]
-  );
-
-  // 3. Attach incidents to product
-  product.incidents = incidentsResult.rows;
-
-  res.json(product);
 }));
 
 /**
@@ -544,7 +574,7 @@ app.get('/api/ema-incidents', asyncHandler(async (req, res) => {
  * Returns the min/max year present in public.product_sales, so the UI can show
  * the real data span dynamically (rather than a hardcoded range).
  */
-app.get('/api/sales-years', asyncHandler(async (req, res) => {
+app.get('/api/sales-years', cacheJson(), asyncHandler(async (req, res) => {
   const { rows } = await dbQuery(loadSqlFile('sql/products/get_sales_year_range.sql'));
   res.json(rows[0] || { min_year: null, max_year: null });
 }));
@@ -580,7 +610,7 @@ app.get('/api/sales-by-cis', asyncHandler(async (req, res) => {
  * products with a European-level shortage (🇪🇺 marker). Returns [] when the
  * schema is absent so the page degrades gracefully.
  */
-app.get('/api/ema-active-cis', asyncHandler(async (req, res) => {
+app.get('/api/ema-active-cis', cacheJson(), asyncHandler(async (req, res) => {
   try {
     const { rows } = await dbQuery(loadSqlFile('sql/ema/get_active_ema_cis.sql'));
     res.json(rows.map(r => r.cis_code));
@@ -596,7 +626,7 @@ app.get('/api/ema-active-cis', asyncHandler(async (req, res) => {
  * All ANSM availability details at once (small cache table). Used by the main
  * page to enrich the product tooltip without per-hover fetches.
  */
-app.get('/api/ansm-info/all', asyncHandler(async (req, res) => {
+app.get('/api/ansm-info/all', cacheJson(), asyncHandler(async (req, res) => {
   try {
     const { rows } = await dbQuery(loadSqlFile('sql/products/get_ansm_info_all.sql'));
     res.json(rows);

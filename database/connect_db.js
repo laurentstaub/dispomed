@@ -14,11 +14,17 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
  * @returns {string} - The SQL query as a string
  */
 export function loadSqlFile(filePath) {
+  // In production each file is read once; in development it is re-read on every
+  // call so a query can be edited without restarting the server.
+  if (isProduction && sqlCache.has(filePath)) return sqlCache.get(filePath);
   const fullPath = path.resolve(__dirname, '..', filePath);
-  return fs.readFileSync(fullPath, 'utf8');
+  const sql = fs.readFileSync(fullPath, 'utf8');
+  sqlCache.set(filePath, sql);
+  return sql;
 }
 
 const isProduction = process.env.NODE_ENV === "production";
+const sqlCache = new Map();
 
 const CONNECTION_CONFIG = {
   connectionString: process.env.DATABASE_URL,

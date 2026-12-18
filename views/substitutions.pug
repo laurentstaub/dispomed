@@ -22,4 +22,4 @@ block content
 
 block head
   script.
-    window.cis_code = !{JSON.stringify(cis_code)}; 
+    window.cis_code = !{(JSON.stringify(cis_code) || 'null').replace(/</g, '\\u003c')}; 

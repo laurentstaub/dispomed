@@ -82,5 +82,5 @@ block content
 
 block head
   script.
-    window.productId = !{JSON.stringify(productId)};
-    window.globalReportDate = !{JSON.stringify(globalReportDate)};
+    window.productId = !{(JSON.stringify(productId) || 'null').replace(/</g, '\\u003c')};
+    window.globalReportDate = !{(JSON.stringify(globalReportDate) || 'null').replace(/</g, '\\u003c')};
