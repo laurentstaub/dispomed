@@ -53,7 +53,10 @@ export async function fetchTableChartData(
     const url = `/api/incidents?${queryString}`;
 
     return fetch(url)
-        .then((response) => response.json())
+        .then((response) => {
+            if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+            return response.json();
+        })
         .then((data) => {
             const processedData = processDates(data);
             const lastReportDate = Math.max(

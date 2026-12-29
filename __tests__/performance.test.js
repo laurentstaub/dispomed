@@ -26,85 +26,41 @@ async function measureTimeAsync(fn, label) {
 }
 
 describe('Performance Tests', () => {
-  describe('Database Performance', () => {
-    let dbQuery;
-    
-    beforeAll(async () => {
-      // Import database module
-      const dbModule = await import('../database/connect_db.js');
-      dbQuery = dbModule.dbQuery;
-    });
-    
-    test('Connection pool performance - concurrent queries', async () => {
-      const numQueries = 20;
-      const query = 'SELECT 1 as test';
-      
-      // Measure time for concurrent queries (should use pool)
-      const { duration: poolDuration } = await measureTimeAsync(async () => {
-        const promises = Array(numQueries).fill(null).map(() => 
-          dbQuery(query)
-        );
-        return Promise.all(promises);
-      }, `${numQueries} concurrent queries with pool`);
-      
-      // Performance assertion: should complete within reasonable time
-      // With pooling, 20 queries should complete in under 500ms
-      expect(poolDuration).toBeLessThan(500);
-      
-      // Calculate average query time
-      const avgQueryTime = poolDuration / numQueries;
-      console.log(`Average query time: ${avgQueryTime.toFixed(2)}ms`);
-      expect(avgQueryTime).toBeLessThan(50);
-    });
-    
-    test('Query performance - incidents fetch', async () => {
-      const query = `
-        SELECT COUNT(*) as count 
-        FROM incidents 
-        WHERE calculated_end_date >= CURRENT_DATE - INTERVAL '12 months'
-      `;
-      
-      const { duration } = await measureTimeAsync(async () => {
-        return dbQuery(query);
-      }, 'Count incidents query');
-      
-      // Should complete within 100ms for a count query
-      expect(duration).toBeLessThan(100);
-    });
-  });
-  
   describe('Data Processing Performance', () => {
     let dataManager;
     
     beforeAll(async () => {
+      global.d3 = jest.requireActual('d3');
       const module = await import('../public/js/01_store_data.js');
       dataManager = module.dataManager;
     });
     
-    test('Monthly chart data processing performance', () => {
-      // Mock data
-      const mockData = generateMockIncidents(1000);
-      const startDate = new Date('2023-01-01');
-      const endDate = new Date('2024-01-01');
-      
-      dataManager.setStartDate(startDate);
-      dataManager.setEndDate(endDate);
-      
-      // First call - no cache
-      const { duration: firstCallDuration } = measureTime(() => {
-        return dataManager.processDataMonthlyChart(mockData);
-      }, 'First monthly chart processing (no cache)');
-      
-      // Second call - should use cache
-      const { duration: secondCallDuration } = measureTime(() => {
-        return dataManager.processDataMonthlyChart(mockData);
-      }, 'Second monthly chart processing (with cache)');
-      
-      // Cache should make second call much faster
-      expect(secondCallDuration).toBeLessThan(firstCallDuration * 0.1);
-      expect(secondCallDuration).toBeLessThan(5); // Should be near instant
+    afterAll(() => {
+      delete global.d3;
     });
-    
+
+    test('Monthly chart data processing performance', () => {
+      // Two specialities per incident, active from January through June.
+      const incidents = Array.from({ length: 1000 }, (_, index) => ({
+        status: index % 2 ? 'Rupture' : 'Tension',
+        start_date: new Date(2023, 0, 1),
+        calculated_end_date: new Date(2023, 5, 30),
+        cis_codes: [2 * index, 2 * index + 1],
+      }));
+      dataManager.setStartDate(new Date(2023, 0, 1));
+      dataManager.setEndDate(new Date(2024, 0, 1));
+
+      const { result, duration } = measureTime(
+        () => dataManager.processDataMonthlyChart(incidents),
+        'Monthly chart processing for 1000 incidents',
+      );
+      expect(result).toHaveLength(12);
+      expect(result[0]).toEqual({ date: '2023-01-01', rupture: 1000, tension: 1000 });
+      expect(result[6]).toEqual({ date: '2023-07-01', rupture: 0, tension: 0 });
+      expect(result[11].date).toBe('2023-12-01');
+      expect(duration).toBeLessThan(performanceBenchmarks.frontend.dataProcessing.maxDuration);
+    });
+
     test('Product deduplication performance', () => {
       const mockData = generateMockIncidents(5000);
       

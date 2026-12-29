@@ -4,17 +4,10 @@ import { fetchTableChartData } from '../../../public/js/00_fetch_data.js';
 // Mock dependencies
 jest.mock('../../../public/js/01_store_data.js', () => ({
   dataManager: {
-    // Getter methods
-    getDateReport: jest.fn().mockReturnValue(new Date('2023-12-31')),
+    getDateReport: jest.fn().mockReturnValue(null),
     getVaccinesOnly: jest.fn().mockReturnValue(false),
-    getStartDate: jest.fn().mockReturnValue(new Date('2023-01-01')),
-    getEndDate: jest.fn().mockReturnValue(new Date('2023-12-31')),
+    getEssentialsOnly: jest.fn().mockReturnValue(false),
     getMoleculeClassMap: jest.fn().mockReturnValue([]),
-    getProducts: jest.fn().mockReturnValue([]),
-    getMonthsToShow: jest.fn().mockReturnValue(12),
-    processDataMonthlyChart: jest.fn().mockReturnValue([]),
-    
-    // Setter methods
     setMoleculeClassMap: jest.fn(),
     setDateReport: jest.fn(),
     setStartDate: jest.fn(),
@@ -24,98 +17,29 @@ jest.mock('../../../public/js/01_store_data.js', () => ({
   }
 }));
 
-// Use the global fetch mock from jest.setup.js
-
 describe('Fetch Table Chart Data', () => {
   beforeEach(() => {
-    // Reset all mocks
     jest.clearAllMocks();
     global.fetch.mockReset();
   });
-  
-  test('should call fetch with the correct URL and parameters', async () => {
-    // Reset all mock implementations
-    global.fetch.mockReset();
-    
-    // Set test parameters
-    const isInitialSetup = true;
-    const monthsToShow = 12;
-    const searchTerm = 'test';
-    const atcClass = 'ATC1';
-    const molecule = 'M1';
-    
-    // Mock environment variables
-    const originalEnv = process.env;
-    process.env = { ...originalEnv, API_BASE_URL: 'http://test-api.com' };
-    
-    // Mock config fetch
-    global.fetch.mockImplementationOnce(() => {
-      return Promise.resolve({
-        ok: true,
-        json: () => Promise.resolve({ 
-          dateReport: '2023-12-31',
-          API_BASE_URL: 'http://test-api.com'
-        })
-      });
+
+  test('requests incidents directly with encoded search and active filters', async () => {
+    dataManager.getVaccinesOnly.mockReturnValueOnce(true);
+    dataManager.getEssentialsOnly.mockReturnValueOnce(true);
+    global.fetch.mockResolvedValueOnce({ ok: true, json: async () => [] });
+
+    await fetchTableChartData(24, 'A & B', 'ATC1', 'M1');
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [path, query] = fetch.mock.calls[0][0].split('?');
+    expect(path).toBe('/api/incidents');
+    expect(Object.fromEntries(new URLSearchParams(query))).toEqual({
+      monthsToShow: '24', product: 'A & B', atcClass: 'ATC1', molecule: 'M1',
+      vaccinesOnly: 'true', essentialsOnly: 'true',
     });
-    
-    // Mock data fetch
-    global.fetch.mockImplementationOnce(() => {
-      return Promise.resolve({
-        ok: true,
-        json: () => Promise.resolve([
-          {
-            product: 'Product 1',
-            molecule_id: 'M1',
-            molecule: 'Molecule 1',
-            atc_code: 'ATC1',
-            status: 'Rupture',
-            start_date: '2023-01-01',
-            end_date: null
-          }
-        ])
-      });
-    });
-    
-    // Call the function
-    await fetchTableChartData(isInitialSetup, monthsToShow, searchTerm, atcClass, molecule);
-    
-    // Check that fetch was called twice
-    expect(fetch).toHaveBeenCalledTimes(2);
-    
-    // First call should be to the config endpoint
-    expect(fetch.mock.calls[0][0]).toBe('/api/config');
-    
-    // Second call should be to the data endpoint with parameters
-    const dataUrl = fetch.mock.calls[1][0];
-    
-    // Verify URL contains all parameters
-    expect(dataUrl).toContain('http://test-api.com/api/incidents');
-    expect(dataUrl).toContain('monthsToShow=12');
-    expect(dataUrl).toContain('product=test'); // Note: it's 'product' not 'search'
-    expect(dataUrl).toContain('atcClass=ATC1');
-    expect(dataUrl).toContain('molecule=M1');
-    
-    // Restore environment
-    process.env = originalEnv;
   });
-  
-  test('should process the response data correctly', async () => {
-    // Reset all mock implementations
-    global.fetch.mockReset();
-    
-    // Mock config fetch
-    global.fetch.mockImplementationOnce(() => {
-      return Promise.resolve({
-        ok: true,
-        json: () => Promise.resolve({ 
-          dateReport: '2023-12-31',
-          API_BASE_URL: 'http://test-api.com'
-        })
-      });
-    });
-    
-    // Mock data fetch with test data
+
+  test('processes the dates, products and molecule map on initial load', async () => {
     const testData = [
       {
         product: 'Product 1',
@@ -142,80 +66,32 @@ describe('Fetch Table Chart Data', () => {
         date_dernier_rapport: '2023-12-31'
       }
     ];
-    
-    global.fetch.mockImplementationOnce(() => {
-      return Promise.resolve({
-        ok: true,
-        json: () => Promise.resolve(testData)
-      });
+    global.fetch.mockResolvedValueOnce({ ok: true, json: async () => testData });
+
+    const result = await fetchTableChartData();
+
+    expect(fetch).toHaveBeenCalledWith('/api/incidents?monthsToShow=12&product=&atcClass=');
+    expect(result).toHaveLength(2);
+    expect(result[0]).toMatchObject({
+      product: 'Product 1', molecule: 'Molecule 1', start_date: new Date(2023, 0, 1),
+      calculated_end_date: new Date(2023, 11, 31), end_date: null,
     });
-    
-    // Call the function
-    const result = await fetchTableChartData(true, 12);
-    
-    // Verify that the data was processed correctly
-    expect(result.length).toBe(2);
-    
-    // Check that properties are preserved
-    expect(result[0].product).toBe('Product 1');
-    expect(result[0].molecule).toBe('Molecule 1');
-    
-    // Check that dates were processed to Date objects
-    expect(result[0].start_date instanceof Date).toBe(true);
-    expect(result[0].calculated_end_date instanceof Date).toBe(true);
-    
-    // Verify dataManager methods were called with correct values
-    expect(dataManager.setDateReport).toHaveBeenCalled();
-    expect(dataManager.setStartDate).toHaveBeenCalled();
-    expect(dataManager.setEndDate).toHaveBeenCalled();
-    expect(dataManager.setProducts).toHaveBeenCalled();
-    expect(dataManager.setMoleculeClassMap).toHaveBeenCalled();
+    expect(dataManager.setDateReport).toHaveBeenCalledWith(new Date(2023, 11, 31).getTime());
+    expect(dataManager.setStartDate).toHaveBeenCalledWith(new Date(2023, 0, 1));
+    expect(dataManager.setEndDate).toHaveBeenCalledWith(new Date(2024, 0, 1));
+    expect(dataManager.setProducts).toHaveBeenCalledWith(result);
+    expect(dataManager.setAccentedProducts).toHaveBeenCalledWith(result);
+    expect(dataManager.setMoleculeClassMap).toHaveBeenCalledWith([
+      { moleculeId: 'M1', moleculeName: 'Molecule 1', atcClass: 'ATC1' },
+      { moleculeId: 'M2', moleculeName: 'Molecule 2', atcClass: 'ATC1' },
+    ]);
   });
-  
-  test('should handle API errors', async () => {
-    // Reset all mock implementations
-    global.fetch.mockReset();
-    
-    // For the config call - return success
-    global.fetch.mockImplementationOnce(() => {
-      return Promise.resolve({
-        ok: true,
-        json: () => Promise.resolve({ 
-          dateReport: '2023-12-31',
-          API_BASE_URL: 'http://test-api.com'
-        })
-      });
-    });
-    
-    // For the data call - return error
-    global.fetch.mockImplementationOnce(() => {
-      // Create a response that's non-ok but still returns JSON
-      // This is how the Fetch API actually behaves
-      return Promise.resolve({
-        ok: false,
-        status: 500,
-        statusText: 'Internal Server Error',
-        json: () => Promise.resolve({ 
-          error: 'Server error',
-          message: 'Something went wrong'
-        })
-      });
-    });
-    
-    // Since fetchTableChartData doesn't explicitly check for response.ok,
-    // we need to see what happens when the API returns a non-ok status
-    await fetchTableChartData(true, 12)
-      .then(() => {
-        // If we get here, it means fetchTableChartData doesn't check response.ok
-        // This test will pass if the function doesn't throw, which is also ok
-      })
-      .catch(error => {
-        // If we get here, it means fetchTableChartData does check response.ok
-        // This test will pass if the function throws, which is also ok
-        expect(error).toBeTruthy();
-      });
-    
-    // Verify that fetch was called twice
-    expect(fetch).toHaveBeenCalledTimes(2);
+
+  test('rejects HTTP errors without replacing the displayed data', async () => {
+    global.fetch.mockResolvedValueOnce({ ok: false, status: 500, json: async () => [] });
+    await expect(fetchTableChartData()).rejects.toThrow('HTTP error! status: 500');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(dataManager.setProducts).not.toHaveBeenCalled();
+    expect(dataManager.setDateReport).not.toHaveBeenCalled();
   });
-}); 
+});
