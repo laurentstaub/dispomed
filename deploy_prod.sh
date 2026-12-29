@@ -81,6 +81,31 @@ if ! node scripts/check_sql.js; then
   exit 1
 fi
 
+# Avant le transfert mensuel, éviter de perdre les compléments de Médipile.
+# Comparaison par CIS encore au catalogue local, sans bloquer les retraits.
+if [[ "$MODE" == mensuel ]]; then
+  echo "— Vérification des informations ANSM et des rattachements ATC…"
+  PROD_DATE=$(PGSSLMODE=require psql -XAt -v ON_ERROR_STOP=1 -d "$DB_URL" -c \
+    "SELECT max(date_debut_securite)::date FROM dbpm.cis_infos_importantes")
+  LOCAL_DATE=$(psql -XAt -v ON_ERROR_STOP=1 -d "$LOCAL_DB" -c \
+    "SELECT max(date_debut_securite)::date FROM dbpm.cis_infos_importantes")
+  if [[ -z "$PROD_DATE" || -z "$LOCAL_DATE" || "$LOCAL_DATE" < "$PROD_DATE" ]]; then
+    echo "✗ Informations ANSM en retard ou absentes (local $LOCAL_DATE, production $PROD_DATE). Lancer la maintenance Médipile."
+    exit 1
+  fi
+  PERTES=$(PGSSLMODE=require psql -XqAt -v ON_ERROR_STOP=1 -d "$DB_URL" \
+    -c "COPY (SELECT code_cis FROM ref.cis_atc_mapping) TO STDOUT" |
+    psql -XqAt -v ON_ERROR_STOP=1 -d "$LOCAL_DB" \
+      -c "CREATE TEMP TABLE atc_en_ligne (code_cis text)" \
+      -c "COPY atc_en_ligne FROM STDIN" \
+      -c "SELECT count(*) FROM atc_en_ligne JOIN dbpm.cis_bdpm USING(code_cis)
+          LEFT JOIN ref.cis_atc_mapping a USING(code_cis) WHERE a.code_cis IS NULL")
+  if [[ "$PERTES" != 0 ]]; then
+    echo "✗ $PERTES spécialité(s) perdraient leur code ATC. Lancer la maintenance Médipile avant le transfert."
+    exit 1
+  fi
+fi
+
 # 2. Dump de la base locale, selon le rythme.
 #
 #    Quotidien : les TABLES de public et d'incidents_ema (-t), pas le schéma
